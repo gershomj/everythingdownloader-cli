@@ -1,165 +1,165 @@
-import os
-import subprocess
-import requests
+import argparse
 import csv
+import re
+import subprocess
+import sys
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import requests
 from bs4 import BeautifulSoup
-from tqdm import tqdm
-import yt_dlp as youtube_dl
-from datetime import datetime
-import pyfiglet
-import keyboard
-
-
-def download_file(url, output_dir):
-    local_filename = os.path.join(output_dir, url.split('/')[-1])
-    with requests.get(url, stream=True) as r:
-        r.raise_for_status()
-        total_size = int(r.headers.get('content-length', 0))
-        block_size = 1024
-        with open(local_filename, 'wb') as f, tqdm(
-            total=total_size, unit='iB', unit_scale=True
-        ) as bar:
-            for chunk in r.iter_content(chunk_size=block_size):
-                if keyboard.is_pressed("esc"):  # Check for "Escape" key press
-                    print("Skipping download...")
-                    return
-                bar.update(len(chunk))
-                f.write(chunk)
-    print(f"Downloaded file to {local_filename}")
-
-
-def download_webpage(url, output_dir):
-    response = requests.get(url)
-    if response.status_code == 200:
-        soup = BeautifulSoup(response.text, 'html.parser')
-        page_title = soup.title.string if soup.title else "webpage"
-        file_path = os.path.join(output_dir, f"{page_title}.html")
-        with open(file_path, 'w', encoding='utf-8') as f:
-            f.write(response.text)
-        print(f"Downloaded web page to {file_path}")
-    else:
-        print("Failed to download web page.")
-
-
-def download_video(url, output_dir):
-    ydl_opts = {
-        'outtmpl': os.path.join(output_dir, '%(title)s.%(ext)s'),
-        'format': 'bestvideo+bestaudio/best',
-        'merge_output_format': 'mp4',
-        'postprocessors': [{
-            'key': 'FFmpegVideoConvertor',
-            'preferedformat': 'mp4'
-        }]
-    }
-    with youtube_dl.YoutubeDL(ydl_opts) as ydl:
-        ydl.download([url])
-    print(f"Downloaded video from {url} in highest quality.")
-
-
-def download_music_spotify(url, save_folder):
-    """Download music from Spotify using spotdl."""
-    command = [
-        'python3', '-m', 'spotdl', 'download', url,
-        '--output', os.path.join(save_folder)
-    ]
-
-    # Run the command without capturing output
-    result = subprocess.run(command)
-
-    # Check the return code
-    if result.returncode != 0:
-        print("Error downloading from Spotify.")
-    else:
-        print(f"Downloaded song from {url} to {save_folder}")
+import yt_dlp
+from yt_dlp.utils import DownloadError
 
 
 def detect_file_type(url):
-    """Detect the file type based on URL."""
-    if url.startswith('https://open.spotify.com/track/'):
-        return 'spotify_track'
-    elif url.startswith('https://open.spotify.com/playlist/'):
-        return 'spotify_playlist'
-    elif 'youtube.com/watch' in url or 'youtu.be' in url or 'youtube.com/shorts' in url:
+    try:
+        parsed = urlsplit(url)
+        host = parsed.hostname
+    except ValueError:
+        return 'unknown'
+    if parsed.scheme not in ('http', 'https') or not host:
+        return 'unknown'
+    path = parsed.path.rstrip('/')
+    if host == 'open.spotify.com':
+        if path.startswith('/track/'):
+            return 'spotify_track'
+        if path.startswith('/playlist/'):
+            return 'spotify_playlist'
+    if host == 'youtube.com' or host.endswith('.youtube.com'):
+        if path == '/playlist':
+            return 'youtube_playlist'
+        if path == '/watch' or path.startswith(('/shorts/', '/live/')):
+            return 'youtube_video'
+    if host in ('youtu.be', 'www.youtu.be') and path:
         return 'youtube_video'
-    elif 'youtube.com/playlist' in url:
-        return 'youtube_playlist'
-    elif url.startswith('http'):
-        return 'website'
-    return 'unknown'  # Default to 'unknown' for any unrecognized file types
+    return 'website'
 
 
-def download_file_with_check(url, save_folder, downloaded_files):
-    """Downloads a file if it hasn't been downloaded already."""
-    file_type = detect_file_type(url)
+def download_webpage(url, output_dir):
+    response = requests.get(url, timeout=(10, 30))
+    response.raise_for_status()
+    soup = BeautifulSoup(response.text, 'html.parser')
+    title = soup.title.get_text(' ', strip=True) if soup.title else ''
+    name = re.sub(r'[^\w. -]+', '_', title).strip(' .')[:100].rstrip(' .') or 'webpage'
+    # Never overwrite a prior snapshot, including one with the same title.
+    for suffix in range(10000):
+        file_path = Path(output_dir) / (f'{name}-{suffix}.html' if suffix else f'{name}.html')
+        try:
+            with file_path.open('x', encoding='utf-8') as output:
+                output.write(response.text)
+        except FileExistsError:
+            continue
+        print(f'Saved HTML to {file_path}')
+        return
+    raise OSError('Too many snapshots with the same page title')
 
-    if file_type == 'spotify_track':
-        download_music_spotify(url, save_folder)  # Pass save_folder here
-    elif file_type == 'spotify_playlist':
-        download_music_spotify(url, save_folder)  # You might want to create a separate function for playlists if needed
-    elif file_type == 'youtube_video':
-        download_video(url, save_folder)
-    elif file_type == 'youtube_playlist':
-        download_youtube_playlist(url, save_folder, downloaded_files)
-    elif file_type == 'website':
-        download_webpage(url, save_folder)
+
+def download_video(url, output_dir):
+    options = {
+        'outtmpl': str(Path(output_dir) / '%(title)s.%(ext)s'),
+        'format': 'bestvideo+bestaudio/best',
+        'merge_output_format': 'mp4',
+        'postprocessors': [{'key': 'FFmpegVideoConvertor', 'preferedformat': 'mp4'}],
+        'noplaylist': detect_file_type(url) != 'youtube_playlist',
+        'socket_timeout': 30,
+        'overwrites': False,
+    }
+    with yt_dlp.YoutubeDL(options) as downloader:
+        if downloader.download([url]) != 0:
+            raise RuntimeError('yt-dlp did not complete the download')
+
+
+def download_music_spotify(url, output_dir):
+    subprocess.run([sys.executable, '-m', 'spotdl', 'download', url,
+                    '--output', str(Path(output_dir) / '{artists} - {title}.{output-ext}')],
+                   check=True)
+
+
+def download_file_with_check(url, output_dir):
+    kind = detect_file_type(url)
+    if kind in ('spotify_track', 'spotify_playlist'):
+        download_music_spotify(url, output_dir)
+    elif kind in ('youtube_video', 'youtube_playlist'):
+        download_video(url, output_dir)
+    elif kind == 'website':
+        download_webpage(url, output_dir)
     else:
-        print(f"❓ Unrecognized file type for URL: {url}")
+        raise ValueError('Expected an HTTP or HTTPS URL')
 
 
 def load_urls_from_file(file_path):
-    """Loads URLs from a CSV or text file into an array."""
+    path = Path(file_path)
+    suffix = path.suffix.lower()
+    if suffix not in ('.csv', '.txt'):
+        raise ValueError('Input file must be .csv or .txt')
+    with path.open(encoding='utf-8-sig', newline='') as file:
+        values = (row[0] for row in csv.reader(file) if row) if suffix == '.csv' else file
+        return [value for raw in values if (value := raw.strip()) and not value.startswith('#')]
+
+
+def interactive_input():
+    folder = input('Folder for downloads [downloads]: ').strip() or 'downloads'
+    if input('Load URLs from CSV or TXT? [y/N]: ').strip().lower() in ('y', 'yes'):
+        return folder, load_urls_from_file(input('Path to URL list: ').strip())
     urls = []
-    if file_path.endswith('.csv'):
-        with open(file_path, newline='', encoding='utf-8') as csvfile:
-            reader = csv.reader(csvfile)
-            for row in reader:
-                if row:  # Skip empty rows
-                    urls.append(row[0])  # Assuming each row contains only the URL
-    elif file_path.endswith('.txt'):
-        with open(file_path, 'r', encoding='utf-8') as txtfile:
-            urls = [line.strip() for line in txtfile.readlines()]
-    return urls
-
-
-def main():
-    ascii_banner = pyfiglet.figlet_format("Download Everything")
-    print(ascii_banner)
-
-    save_folder = input("Enter the folder to save downloaded files: ")
-    
-    # Create folder if it doesn't exist
-    if not os.path.exists(save_folder):
-        os.makedirs(save_folder)
-
-    # Ask if user wants to load URLs from a file
-    load_from_file = input("Do you want to load URLs from a file? (yes/no): ").strip().lower()
-    
-    urls = []
-    if load_from_file == 'yes':
-        file_path = input("Enter the path to the file (CSV or TXT): ").strip()
-        try:
-            urls = load_urls_from_file(file_path)
-            print(f"✅ Loaded {len(urls)} URLs from {file_path}")
-        except Exception as e:
-            print(f"❌ Error loading file: {e}")
-            return
-    else:
-        # Get URLs from the user
-        while True:
-            url = input("Enter URL to download (or type 'done' to finish): ")
-            if url.lower() == 'done':
-                break
+    while (url := input('URL (or done): ').strip()).lower() != 'done':
+        if url:
             urls.append(url)
+    return folder, urls
 
-    downloaded_files = set()  # Track downloaded files to avoid duplicates
 
-    # Process each URL based on its type without prompting
-    for url in urls:
-        download_file_with_check(url, save_folder, downloaded_files)
-
-    # After all downloads
-    print("Download operations completed!")
+def main(argv=None):
+    parser = argparse.ArgumentParser(description='Download media or save web pages as HTML.')
+    parser.add_argument('urls', nargs='*', metavar='URL')
+    parser.add_argument('-i', '--input', action='append', default=[], metavar='FILE',
+                        help='Read URLs from a TXT or first-column CSV file (repeatable)')
+    parser.add_argument('-o', '--output', metavar='DIR', help='Output directory (default: downloads)')
+    parser.add_argument('--dry-run', action='store_true', help='Classify URLs without downloading')
+    args = parser.parse_args(argv)
+    try:
+        if not (args.urls or args.input or args.output or args.dry_run) and sys.stdin.isatty():
+            output, urls = interactive_input()
+        else:
+            output = args.output or 'downloads'
+            urls = [*args.urls, *(url for path in args.input for url in load_urls_from_file(path))]
+        if not urls:
+            parser.error('provide at least one URL or a nonempty --input file')
+        output_dir = Path(output).expanduser()
+        if not args.dry_run:
+            output_dir.mkdir(parents=True, exist_ok=True)
+        seen = set()
+        succeeded = failed = duplicates = 0
+        for url in urls:
+            if url in seen:
+                duplicates += 1
+                continue
+            seen.add(url)
+            try:
+                if args.dry_run:
+                    kind = detect_file_type(url)
+                    if kind == 'unknown':
+                        raise ValueError('Expected an HTTP or HTTPS URL')
+                    print(f'{kind}: {url}')
+                else:
+                    download_file_with_check(url, output_dir)
+                succeeded += 1
+            except (requests.RequestException, DownloadError, subprocess.CalledProcessError,
+                    ValueError, OSError, RuntimeError) as error:
+                failed += 1
+                print(f'Failed URL #{len(seen)}: {error}', file=sys.stderr)
+        if args.dry_run:
+            print(f'{succeeded} planned, {failed} invalid, {duplicates} duplicate skipped')
+        else:
+            print(f'{succeeded} succeeded, {failed} failed, {duplicates} duplicate skipped')
+        return int(failed > 0)
+    except (ValueError, OSError, EOFError) as error:
+        print(f'Error: {error}', file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print('\nInterrupted.', file=sys.stderr)
+        return 130
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

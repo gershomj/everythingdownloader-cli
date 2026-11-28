@@ -1,29 +1,37 @@
-# Download Everything
+# Everything Downloader CLI
 
-A Python script to download various types of content including music from Spotify, videos from YouTube, and web pages. This project utilizes several libraries and tools to handle downloading and processing URLs efficiently.
+Save web pages as HTML, download YouTube videos and playlists with yt-dlp,
+or pass Spotify track and playlist links to spotDL. Use it only for content
+you have permission to download. HTML snapshots do not include linked assets.
 
-## Features
+## Setup
 
-- Download music tracks from Spotify.
-- Download videos from YouTube.
-- Download entire web pages as HTML files.
-- Support for multiple input formats (CSV, TXT).
-- Progress tracking during downloads.
-- Customizable output directory.
+Use Python 3.10 or newer and install FFmpeg on your PATH for media processing.
 
-## Requirements
+```sh
+python -m pip install -r requirements.txt
+```
 
-This project requires the following Python packages:
+## Usage
 
-- `beautifulsoup4`
-- `requests`
-- `tqdm`
-- `yt-dlp`
-- `pyfiglet`
-- `keyboard`
-- `spotdl`
+```sh
+python everythingdownloader.py --help
+python everythingdownloader.py -o downloads 'https://example.com/'
+python everythingdownloader.py -i links.txt -i links.csv -o downloads
+python everythingdownloader.py --dry-run -i links.txt
+```
 
-You can install these dependencies using pip. Simply run:
+Run without arguments in a terminal for interactive prompts. TXT files take
+one URL per line; CSV files use the first column and have no header. Blank
+lines and lines starting with `#` are ignored. Duplicate URLs are skipped
+within each run. Dry run makes no downloads and creates no output directory.
 
-```bash
-pip install -r requirements.txt
+The batch continues after individual failures and prints a summary. Exit
+codes: `0` success, `1` a download or input error, `2` invalid CLI usage,
+`130` interrupted with Ctrl+C.
+
+Run the offline tests with:
+
+```sh
+python -m unittest -v
+```
